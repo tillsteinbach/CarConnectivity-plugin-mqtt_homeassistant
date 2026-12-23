@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+### Added
+- Publish Home Assistant sensors for the position's `altitude` and `heading`
+- Add `gps_accuracy` to the device_tracker attributes when the connector provides the accuracy of the position (`position.accuracy`, in meters)
+- Publish the climatization `target_temperature` as a sensor when the vehicle has no climatization start-stop command, so no climate entity carries it
+- Publish the climatization settings `window_heating`, `seat_heating`, `climatization_at_unlock` and `climatization_without_external_power` as binary_sensors, or as switches when the connector can change them
 
 ## [0.6.6] - 2026-07-05
 ### Added
