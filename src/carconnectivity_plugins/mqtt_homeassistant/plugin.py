@@ -11,12 +11,12 @@ from carconnectivity.vehicle import GenericVehicle, ElectricVehicle
 from carconnectivity.drive import ElectricDrive, CombustionDrive, DieselDrive
 from carconnectivity.observable import Observable
 from carconnectivity.errors import ConfigurationError
-from carconnectivity.attributes import FloatAttribute, EnumAttribute, GenericAttribute
+from carconnectivity.attributes import FloatAttribute, EnumAttribute, GenericAttribute, RangeAttribute
 from carconnectivity.position import Position
 from carconnectivity.charging import Charging
 from carconnectivity.doors import Doors
 from carconnectivity.climatization import Climatization
-from carconnectivity.units import Temperature
+from carconnectivity.units import Temperature, Length
 from carconnectivity._version import __version__ as __carconnectivity_version__
 
 from carconnectivity_plugins.base.plugin import BasePlugin
@@ -39,8 +39,9 @@ except ImportError as exc:
 # pylint: enable=duplicate-code
 
 if TYPE_CHECKING:
-    from typing import Dict, Optional, Any
+    from typing import Dict, List, Optional, Tuple, Any
     from carconnectivity.carconnectivity import CarConnectivity
+    from carconnectivity.attributes import BooleanAttribute
 
 LOG: logging.Logger = logging.getLogger("carconnectivity.plugins.mqtt_homeassistant")
 
@@ -751,6 +752,33 @@ class Plugin(BasePlugin):  # pylint: disable=too-many-instance-attributes
                 }
                 if vehicle.position.position_type.value_type is not None and issubclass(vehicle.position.position_type.value_type, Enum):
                     discovery_message['cmps'][f'{vin}_position_type']['options'] = [item.value for item in vehicle.position.position_type.value_type]
+            if vehicle.position.altitude.enabled and vehicle.position.altitude.value is not None:
+                discovery_message['cmps'][f'{vin}_altitude'] = {
+                    'p': 'sensor',
+                    'device_class': 'distance',
+                    'state_class': 'measurement',
+                    'icon': 'mdi:altimeter',
+                    'name': 'Position Altitude',
+                    'state_topic': f'{self.mqtt_plugin.mqtt_client.prefix}{vehicle.position.altitude.get_absolute_path()}',
+                    'unique_id': f'{vin}_altitude'
+                }
+                if vehicle.position.altitude.unit is not None:
+                    _, unit = vehicle.position.altitude.in_locale(locale=self.mqtt_plugin.mqtt_client.locale)
+                    if unit is not None:
+                        discovery_message['cmps'][f'{vin}_altitude']['unit_of_measurement'] = unit.value
+            if vehicle.position.heading.enabled and vehicle.position.heading.value is not None:
+                # No state_class: an average or a statistic of compass headings (359 and 1) means nothing.
+                discovery_message['cmps'][f'{vin}_heading'] = {
+                    'p': 'sensor',
+                    'icon': 'mdi:compass-outline',
+                    'name': 'Position Heading',
+                    'state_topic': f'{self.mqtt_plugin.mqtt_client.prefix}{vehicle.position.heading.get_absolute_path()}',
+                    'unique_id': f'{vin}_heading'
+                }
+                if vehicle.position.heading.unit is not None:
+                    _, unit = vehicle.position.heading.in_locale(locale=self.mqtt_plugin.mqtt_client.locale)
+                    if unit is not None:
+                        discovery_message['cmps'][f'{vin}_heading']['unit_of_measurement'] = unit.value
         if vehicle.climatization.enabled:
             if vehicle.climatization.state.enabled and vehicle.climatization.state.value is not None:
                 discovery_message['cmps'][f'{vin}_climatization_state'] = {
@@ -811,6 +839,54 @@ class Plugin(BasePlugin):  # pylint: disable=too-many-instance-attributes
                             discovery_message['cmps'][f'{vin}_climatization_start_stop']['temperature_unit'] = 'C'
                         elif unit == Temperature.F:
                             discovery_message['cmps'][f'{vin}_climatization_start_stop']['temperature_unit'] = 'F'
+            # Without a start-stop command there is no climate entity to carry the target temperature: publish it as a sensor.
+            if vehicle.climatization.settings.enabled and vehicle.climatization.settings.target_temperature.enabled \
+                    and vehicle.climatization.settings.target_temperature.value is not None \
+                    and f'{vin}_climatization_start_stop' not in discovery_message['cmps']:
+                discovery_message['cmps'][f'{vin}_climatization_target_temperature'] = {
+                    'p': 'sensor',
+                    'device_class': 'temperature',
+                    'state_class': 'measurement',
+                    'icon': 'mdi:thermometer-auto',
+                    'name': 'Climatization Target Temperature',
+                    'state_topic': f'{self.mqtt_plugin.mqtt_client.prefix}{vehicle.climatization.settings.target_temperature.get_absolute_path()}',
+                    'unique_id': f'{vin}_climatization_target_temperature'
+                }
+                if vehicle.climatization.settings.target_temperature.unit is not None:
+                    _, unit = vehicle.climatization.settings.target_temperature.in_locale(locale=self.mqtt_plugin.mqtt_client.locale)
+                    if unit is not None:
+                        discovery_message['cmps'][f'{vin}_climatization_target_temperature']['unit_of_measurement'] = unit.value
+            if vehicle.climatization.settings.enabled:
+                setting_sensors: List[Tuple[BooleanAttribute, str, str, str]] = [
+                    (vehicle.climatization.settings.window_heating, 'climatization_window_heating', 'Climatization Window Heating',
+                     'mdi:car-defrost-front'),
+                    (vehicle.climatization.settings.seat_heating, 'climatization_seat_heating', 'Climatization Seat Heating', 'mdi:car-seat-heater'),
+                    (vehicle.climatization.settings.climatization_at_unlock, 'climatization_at_unlock', 'Climatization At Unlock', 'mdi:lock-open'),
+                    (vehicle.climatization.settings.climatization_without_external_power, 'climatization_without_external_power',
+                     'Climatization Without External Power', 'mdi:power-plug-off'),
+                ]
+                for setting, object_id, name, icon in setting_sensors:
+                    if not setting.enabled or setting.value is None:
+                        continue
+                    # BooleanAttribute values are published as "True" / "False"; commands take "on" / "off".
+                    discovery_message['cmps'][f'{vin}_{object_id}'] = {
+                        'p': 'binary_sensor',
+                        'name': name,
+                        'icon': icon,
+                        'state_topic': f'{self.mqtt_plugin.mqtt_client.prefix}{setting.get_absolute_path()}',
+                        'payload_on': 'True',
+                        'payload_off': 'False',
+                        'unique_id': f'{vin}_{object_id}'
+                    }
+                    if setting.is_changeable:
+                        discovery_message['cmps'][f'{vin}_{object_id}'].update({
+                            'p': 'switch',
+                            'command_topic': f'{self.mqtt_plugin.mqtt_client.prefix}{setting.get_absolute_path()}_writetopic',
+                            'state_on': 'True',
+                            'state_off': 'False',
+                            'payload_on': 'on',
+                            'payload_off': 'off',
+                        })
             if vehicle.climatization.estimated_date_reached.enabled and vehicle.climatization.estimated_date_reached.value is not None:
                 discovery_message['cmps'][f'{vin}_climatization_estimated_date_reached'] = {
                     'p': 'sensor',
@@ -1102,6 +1178,12 @@ class Plugin(BasePlugin):  # pylint: disable=too-many-instance-attributes
                 'latitude': position.latitude.value,
                 'longitude': position.longitude.value
             }
+            # Not a core attribute: some connectors add the accuracy of the position. Home Assistant reads gps_accuracy in meters.
+            accuracy = getattr(position, 'accuracy', None)
+            if isinstance(accuracy, RangeAttribute) and accuracy.enabled and accuracy.value is not None and accuracy.unit is not None:
+                gps_accuracy = accuracy.range_in(Length.M)
+                if gps_accuracy is not None:
+                    payload['gps_accuracy'] = gps_accuracy
             self.mqtt_plugin.mqtt_client.publish(topic=topic, qos=1, retain=True, payload=json.dumps(payload))
 
     def __send_charging_binary_state(self, charging_state: EnumAttribute[Charging.ChargingState]) -> None:
@@ -1181,7 +1263,7 @@ class Plugin(BasePlugin):  # pylint: disable=too-many-instance-attributes
                 LOG.critical("MQTT plugin is None")
             else:
                 # Generate position topic with latitude and longitude in same payload
-                if isinstance(element, FloatAttribute) and element.id == 'longitude' and element.value is not None \
+                if isinstance(element, FloatAttribute) and element.id in ('longitude', 'accuracy') and element.value is not None \
                         and isinstance(element.parent, Position):
                     self.__send_position_extra_targets(element.parent)
                 elif isinstance(element, EnumAttribute) and element.id == 'state' and element.value_type == Charging.ChargingState:
