@@ -81,6 +81,9 @@ class Plugin(BasePlugin):  # pylint: disable=too-many-instance-attributes
 
         self.mqtt_plugin.mqtt_client.add_on_message_callback(self._on_message_callback)
         self.mqtt_plugin.mqtt_client.add_on_connect_callback(self._on_connect_callback)
+        # Catch up if the client connected earlier
+        if self.mqtt_plugin.mqtt_client.is_connected():
+            self._on_connect_callback(None, None, None, 0, None)
 
         flags: Observable.ObserverEvent = Observable.ObserverEvent.ENABLED | Observable.ObserverEvent.DISABLED | Observable.ObserverEvent.VALUE_CHANGED
         self.car_connectivity.add_observer(self._on_carconnectivity_event, flags, priority=Observable.ObserverPriority.USER_MID, on_transaction_end=True)

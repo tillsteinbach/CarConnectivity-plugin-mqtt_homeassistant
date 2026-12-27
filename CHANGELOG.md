@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+### Fixed
+- Registers with Home Assistant when the MQTT client connects before plugin startup
 
 ## [0.6.6] - 2026-07-05
 ### Added
